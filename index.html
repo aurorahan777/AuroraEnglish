@@ -134,10 +134,13 @@ details p { margin-top:8px; white-space:pre-line }
   article { padding:12px; min-height:205px }
   .toolbar input { width:100% }
 }
+header .wrap { flex-wrap:wrap }
+#credentials label { display:grid; gap:4px; margin-bottom:16px }
+#complete, #auth-message { margin-top:16px }
 </style>
 </head>
 <body>
-<header><div class="wrap"><span class="brand">Aurora English</span><a href="#topics">스피킹 자료 ↓</a></div></header>
+<header><div class="wrap"><span class="brand">Aurora English</span><button class="secondary" id="account-button">로그인 · 회원가입</button><a href="#topics">스피킹 자료 ↓</a></div></header>
 <main class="wrap">
   <div class="hero">
     <div>
@@ -184,6 +187,7 @@ details p { margin-top:8px; white-space:pre-line }
   <div class="exercise"><h3 id="starter-label"></h3><p id="lesson-starter"></p><p id="practice-instruction" class="muted"></p></div>
   <details><summary id="answer-label"></summary><p id="example-note" class="muted" hidden>아래는 연습용 예시예요. 상황, 행동, 결과를 본인 경험에 맞게 바꿔 말해 보세요.</p><p id="lesson-answer" lang="en"></p><p id="lesson-answer-ko" class="muted"></p></details>
   <details><summary id="followup-label"></summary><p id="lesson-followup" lang="en"></p><p id="lesson-followup-ko" class="muted"></p></details>
+  <button class="practice" id="complete" hidden>학습 완료 표시</button><p role="status" id="progress-feedback"></p>
   <nav class="question-nav" id="question-nav" aria-label="면접 질문 이동" hidden>
     <button class="secondary" id="previous-question" type="button">← 이전 질문</button>
     <button class="practice" id="next-question" type="button">다음 질문 →</button>
@@ -331,7 +335,14 @@ const previousQuestion = document.querySelector("#previous-question");
 const nextQuestion = document.querySelector("#next-question");
 let interviewIndex = -1;
 
+let learned = {};
+let currentLesson = lessons[0];
+function progressKey(lesson) {
+  return "practice_" + lesson.question.toLowerCase().replace(/[^a-z]+/g, "_");
+}
 function displayLesson(lesson) {
+  currentLesson = lesson;
+  dialog.dispatchEvent(new Event("lessonchange"));
   interviewIndex = interviewLessons.indexOf(lesson);
   const isInterview = interviewIndex >= 0;
   questionPosition.hidden = questionNav.hidden = !isInterview;
@@ -386,7 +397,7 @@ function makeCard(lesson) {
   const card = document.createElement("article");
   const tag = document.createElement("span");
   tag.className = "tag";
-  tag.textContent = lesson.category;
+  tag.textContent = lesson.category + (learned[progressKey(lesson)] ? " · ✓ 완료" : "");
   card.style.setProperty("--tag", colors[lesson.category] || "#f1d5d9");
   const title = document.createElement("h3");
   title.lang = "en";
@@ -504,6 +515,96 @@ dialog.addEventListener("close", () => {
 });
 render();
 updateRailControl();
+</script>
+<dialog id="account" aria-label="학습 계정">
+  <form method="dialog"><button class="secondary">닫기</button></form>
+  <h2>학습 계정</h2>
+  <form id="credentials">
+    <label>이메일 <input type="email" name="email" autocomplete="email" required></label>
+    <label>비밀번호 <input type="password" name="password" autocomplete="current-password" minlength="6" required></label>
+    <button class="practice" disabled value="login">로그인</button>
+    <button class="secondary" disabled value="signup">회원가입</button>
+  </form>
+  <button class="secondary" hidden id="logout">로그아웃</button>
+  <p role="status" id="auth-message"></p>
+</dialog>
+<script type="module">
+const account = document.querySelector("#account");
+const toggle = document.querySelector("#account-button");
+const form = document.querySelector("#credentials");
+const logout = document.querySelector("#logout");
+const message = document.querySelector("#auth-message");
+const complete = document.querySelector("#complete");
+const feedback = document.querySelector("#progress-feedback");
+let client;
+let user;
+let saving = false;
+function refreshProgress() {
+  const done = Boolean(user?.user_metadata?.[progressKey(currentLesson)]);
+  complete.hidden = !user;
+  complete.disabled = saving || done;
+  complete.textContent = done ? "✓ 학습 완료" : "학습 완료 표시";
+  feedback.textContent = "";
+}
+function showAccount(nextUser) {
+  user = nextUser;
+  learned = user?.user_metadata || {};
+  form.hidden = Boolean(user);
+  logout.hidden = !user;
+  const count = lessons.filter(item => learned[progressKey(item)]).length;
+  toggle.textContent = user ? "내 학습 " + count + "/" + lessons.length : "로그인 · 회원가입";
+  message.textContent = user ? user.email + " · 학습 완료 " + count + "개" : "";
+  refreshProgress();
+  render();
+}
+toggle.onclick = () => account.showModal();
+account.addEventListener("close", () => form.reset());
+dialog.addEventListener("lessonchange", refreshProgress);
+form.onsubmit = async event => {
+  event.preventDefault();
+  if (!client) return;
+  const credentials = Object.fromEntries(new FormData(form));
+  const signup = event.submitter?.value === "signup";
+  const buttons = form.querySelectorAll("button");
+  buttons.forEach(button => button.disabled = true);
+  message.textContent = "처리 중…";
+  try {
+    const result = signup
+      ? await client.auth.signUp({...credentials, options:{emailRedirectTo:location.origin + "/"}})
+      : await client.auth.signInWithPassword(credentials);
+    if (result.error) throw result.error;
+    form.reset();
+    if (result.data.session) account.close();
+    else message.textContent = "가입 확인 이메일을 열고 인증해 주세요.";
+  } catch (error) {
+    message.textContent = error.message;
+  } finally {
+    buttons.forEach(button => button.disabled = false);
+  }
+};
+logout.onclick = async () => {
+  const {error} = await client.auth.signOut({scope:"local"});
+  if (error) message.textContent = error.message;
+  else account.close();
+};
+complete.onclick = async () => {
+  if (!user || saving) return;
+  const lesson = currentLesson;
+  saving = true;
+  refreshProgress();
+  const {error} = await client.auth.updateUser({data:{[progressKey(lesson)]:true}});
+  saving = false;
+  refreshProgress();
+  if (error && currentLesson === lesson) feedback.textContent = "저장에 실패했어요. 다시 시도해 주세요.";
+};
+try {
+  const {createClient} = await import("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm");
+  client = createClient("https://zwjryicsuzxtqiriwnxa.supabase.co", "sb_publishable_HL4lyZo1iI0pByjuDLo0QQ_YfynDlZM");
+  client.auth.onAuthStateChange((event,session) => showAccount(session?.user));
+  form.querySelectorAll("button").forEach(button => button.disabled = false);
+} catch {
+  message.textContent = "로그인을 불러오지 못했어요. 페이지를 새로고침해 주세요.";
+}
 </script>
 </body>
 </html>
